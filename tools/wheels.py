@@ -206,7 +206,11 @@ ENGINE_WHEELS_LEGACY: dict[str, dict[str, tuple[str, ...]]] = {
         "2.11.0": ("cp312", "cp313", "cp314"),
     },
 }
-ENGINE_TABLES = {ENGINE_VERSION: ENGINE_WHEELS, ENGINE_VERSION_LEGACY: ENGINE_WHEELS_LEGACY}
+ENGINE_TABLES = {
+    ENGINE_VERSION: ENGINE_WHEELS,
+    "1.6.7": ENGINE_WHEELS,
+    ENGINE_VERSION_LEGACY: ENGINE_WHEELS_LEGACY,
+}
 
 
 def _ver_key(v: str) -> tuple:
@@ -380,12 +384,15 @@ def have_cuda_toolkit() -> bool:
     from shutil import which
     if which("nvcc"):
         return True
+    nvcc_name = "nvcc.exe" if sys.platform == "win32" else "nvcc"
     for key in ("CUDA_HOME", "CUDA_PATH"):
         v = os.environ.get(key)
-        if v and (Path(v) / "bin").is_dir():
+        if v and (Path(v) / "bin" / nvcc_name).is_file():
             return True
     base = Path(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA")
-    return base.is_dir() and any(p.is_dir() for p in base.iterdir())
+    return base.is_dir() and any(
+        p.is_dir() and (p / "bin" / "nvcc.exe").is_file() for p in base.iterdir()
+    )
 
 
 def source_build_blockers() -> list[str]:

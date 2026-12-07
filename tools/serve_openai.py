@@ -497,11 +497,15 @@ def build_model(argv, use_draft = True):
     model_init.add_args(parser, add_draft_model_args = use_draft)
     args = parser.parse_args(argv)
     if use_draft:
+        import inspect
         model, config, cache, tokenizer, draft_model, draft_config, draft_cache = \
             model_init.init(args, progress = True)
+        gen_kwargs = {"draft_model": draft_model, "draft_cache": draft_cache}
+        if "dynamic_draft_tokens" in inspect.signature(Generator.__init__).parameters:
+            gen_kwargs["dynamic_draft_tokens"] = True
         generator = Generator(
             model, cache, tokenizer,
-            draft_model = draft_model, draft_cache = draft_cache,
+            **gen_kwargs,
             # num_draft_tokens defaults to the draft model's arch-declared
             # default_draft_size (MTP head: 4). Must
             # match model_init's max_history sizing, which reads the same caps.
@@ -619,10 +623,10 @@ def normalize_messages(messages):
     return out
 
 
-def split_reasoning(text):
+def split_reasoning(text, started_in_think=False):
     """Split Qwen reasoning from content. Generation starts inside <think>
-    (the chat template ends with it), so text before </think> is reasoning.
-    Returns (reasoning, content) with markers stripped."""
+    (the chat template ends with it) when thinking is enabled, so text before
+    </think> is reasoning. Returns (reasoning, content) with markers stripped."""
     close = text.find("</think>")
     if close >= 0:
         reasoning = text[:close]
@@ -630,6 +634,8 @@ def split_reasoning(text):
         return reasoning.lstrip().removeprefix("<think>").strip(), content.strip("\n")
     if text.lstrip().startswith("<think>"):
         return text.lstrip()[len("<think>"):].strip(), ""
+    if started_in_think:
+        return text.strip(), ""
     return "", text
 
 
@@ -885,10 +891,19 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         reason = "max_new_tokens"
         sampler = ComboSampler(temperature = temperature, top_k = top_k, top_p = top_p)
         stop_conditions = ["<|im_end|>", tokenizer.eos_token_id] + (stop or [])
-        job = Job(input_ids = input_ids, max_new_tokens = max_tokens,
-                  stop_conditions = stop_conditions,
-                  sampler = sampler, seed = seed,
-                  embeddings = embeddings)
+        import inspect
+        job_kwargs = {
+            "input_ids": input_ids,
+            "max_new_tokens": max_tokens,
+            "stop_conditions": stop_conditions,
+            "sampler": sampler,
+            "seed": seed,
+            "embeddings": embeddings,
+        }
+        if (os.environ.get("LOOP_STOP", "").strip().lower() in ("1", "true", "yes", "on")
+                and "stop_on_loop" in inspect.signature(Job.__init__).parameters):
+            job_kwargs["stop_on_loop"] = True
+        job = Job(**job_kwargs)
         prefill_seen = 0
         eos = {}      # engine per-stage timings, filled from the final EOS result
         live = _LiveProgress(_req_tag(rid, streaming), prompt_toks)
@@ -976,7 +991,9 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         finish = {"max_new_tokens": "length", "eos": "stop",
                   "stop_condition": "stop", "banned": "content_filter",
                   "cancelled": "stop"}.get(reason, "stop")
-    reasoning, content = split_reasoning(content)
+    reasoning, content = split_reasoning(content, started_in_think=bool(enable_thinking))
+    if finish == "length" and reasoning and not content and not calls:
+        content = '[No answer: reasoning consumed the token budget; raise max_tokens or send reasoning_effort="none"]'
     return text, calls, finish, prompt_toks, out_toks, reasoning, content
 
 
@@ -1284,6 +1301,8 @@ async def chat_completions(request):
                     if not calls_emitted and calls:
                         for c in calls:
                             await send_call(c)
+                    if not forced_choice and in_think[0] and finish == "length" and reasoning and not calls_emitted and not calls and content:
+                        await send({"content": content})
                     await send({}, finish = finish)
                     if req["include_usage"]:
                         tail = {"id": cid, "object": "chat.completion.chunk",

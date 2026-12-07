@@ -297,13 +297,22 @@ def ensure_pillow() -> None:
 
 
 def find_cuda_home(cfg: dict[str, str]) -> str | None:
+    nvcc_name = "nvcc.exe" if sys.platform == "win32" else "nvcc"
     for key in ("CUDA_HOME", "CUDA_PATH"):
         v = cfg.get(key) or os.environ.get(key)
-        if v and Path(v).is_dir():
+        if v and (Path(v) / "bin" / nvcc_name).is_file():
             return v
+    nvcc = shutil.which("nvcc")
+    if nvcc:
+        root = Path(nvcc).resolve().parent.parent
+        if (root / "bin" / nvcc_name).is_file():
+            return str(root)
     base = Path(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA")
     if base.is_dir():
-        versions = sorted((p for p in base.iterdir() if p.is_dir()), reverse=True)
+        versions = sorted(
+            (p for p in base.iterdir() if p.is_dir() and (p / "bin" / "nvcc.exe").is_file()),
+            reverse=True,
+        )
         if versions:
             return str(versions[0])
     return None
@@ -358,7 +367,7 @@ def bootstrap(cfg: dict[str, str]) -> None:
     t1 = time.time()
     step(2, 5, "Build tools (pip, setuptools, ninja)")
     run(
-        pip_cmd("install", "--upgrade", "pip", "setuptools", "wheel",
+        pip_cmd("install", "--upgrade", "pip", "setuptools<82", "wheel",
                 "typing_extensions", "packaging", "ninja"),
         cwd=str(ROOT),
     )

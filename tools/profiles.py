@@ -162,7 +162,8 @@ CARDS = [
 # Qwen4-35B-A3B has 10 full-attention layers (2 KV heads, head_dim 256) + QSA indexer.
 KV_KB = {"8": 13, "8,4": 10.5, "4": 8}     # KB per token, 10 attention layers, incl. scales
 NATIVE_CTX = 1048576
-OVERHEAD_GIB = 0.6
+OVERHEAD_GIB = 1.2
+MTP_OVERHEAD_GIB = 0.5
 OVERHEAD_KB_PER_TOKEN = 0.0
 MARGIN_GIB = 0.2          # never plan closer than this to the budget
 MIN_CTX = 32768           # below this a profile is not worth offering
@@ -188,15 +189,17 @@ def kv_gib(ctx: int, cache: str) -> float:
     return ctx * KV_KB[cache] * 1024 / 1024 ** 3 * MTP_FACTOR
 
 
-def overhead_gib(ctx: int) -> float:
-    """Non-tensor VRAM at this context: a fixed cost plus, once `--sweep` has
-    measured it, a part that grows with context."""
-    return OVERHEAD_GIB + OVERHEAD_KB_PER_TOKEN * ctx * 1024 / 1024 ** 3
+def overhead_gib(ctx: int, mtp: bool = True) -> float:
+    """Non-tensor VRAM at this context: a fixed cost (including MTP draft head
+    when enabled) plus, once `--sweep` has measured it, a part that grows with
+    context."""
+    return (OVERHEAD_GIB + (MTP_OVERHEAD_GIB if mtp else 0.0)
+            + OVERHEAD_KB_PER_TOKEN * ctx * 1024 / 1024 ** 3)
 
 
-def need_gib(q, ctx: int, cache: str, vision: bool) -> float:
+def need_gib(q, ctx: int, cache: str, vision: bool, mtp: bool = True) -> float:
     return (q.gpu_gib + kv_gib(ctx, cache)
-            + (q.vision_gib if vision else 0.0) + overhead_gib(ctx))
+            + (q.vision_gib if vision else 0.0) + overhead_gib(ctx, mtp=mtp))
 
 
 def verified_ctx_for(q, vision: bool) -> int | None:
@@ -230,9 +233,10 @@ def need_for(q, ctx: int, cache: str, vision: bool, budget: float) -> float:
     return need_gib(q, ctx, cache, vision)
 
 
-def max_ctx(q, cache: str, vision: bool, budget: float) -> int:
+def max_ctx(q, cache: str, vision: bool, budget: float, mtp: bool = True) -> int:
     proven = measured_ctx(q, vision, budget)
-    free = budget - MARGIN_GIB - q.gpu_gib - (q.vision_gib if vision else 0.0) - OVERHEAD_GIB
+    free = (budget - MARGIN_GIB - q.gpu_gib - (q.vision_gib if vision else 0.0)
+            - OVERHEAD_GIB - (MTP_OVERHEAD_GIB if mtp else 0.0))
     if free <= 0:
         # The formula says the weights plus the flat overhead already fill the card.
         # That is exactly the claim a real prefill can refute, and for 3.5bpw on 14.7
@@ -881,8 +885,11 @@ def choose_installed(cfg: dict, auto: bool = False, timeout: float = 45.0,
     # folder somewhere else entirely - is not in the table and must not be
     # thrown away by pressing Enter. It gets row 0, and row 0 is the default.
     cur_dir = (cfg.get("MODEL_DIR") or "").strip()
-    keep = cur_dir if (cur_dir and on_disk(cur_dir)["state"] == "complete"
-                       and not any(o["current"] for o in rows)) else ""
+    cur_ready = bool(cur_dir and (
+        on_disk(cur_dir)["state"] == "complete"
+        or ((Path(cur_dir) / "config.json").is_file() and any(Path(cur_dir).glob("*.safetensors")))
+    ))
+    keep = cur_dir if (cur_ready and not any(o["current"] for o in rows)) else ""
     if not startable:
         return "keep" if keep else "setup"
     show_installed(g, rows, pending, keep)
@@ -1117,8 +1124,12 @@ def run(force: bool = False, auto: bool = False, vram: float | None = None, list
         return 0
     if not options:
         print(f"  ! No profile fits in {total:.0f} GB of VRAM (the 35B-A3B needs about "
-              f"{min(q.gpu_gib for q in QUANTS) + OVERHEAD_GIB + MARGIN_GIB:.0f} GB "
-              "before any context). Keeping the .env as is.")
+              f"{min(q.gpu_gib for q in QUANTS) + OVERHEAD_GIB + MARGIN_GIB:.1f} GB "
+              f"for weights + runtime, or ~{min(q.gpu_gib for q in QUANTS) + OVERHEAD_GIB + MTP_OVERHEAD_GIB + MARGIN_GIB:.1f} GB with MTP). Keeping the .env as is.")
+        if 11.5 <= total < 14.0:
+            print("    On a 12 GB card (headless or low desktop VRAM), 2.0 bpw can run with:")
+            print("      MODEL_DIR=models/Qwen4-35B-A3B-EXL3-2.0bpw  GPU_MEM_GB=11.2")
+            print("      DRAFT=none  CONTEXT_SIZE=4096  CACHE_QUANT=4  VISION=off")
         return 1
     rec_index = next((i + 1 for i, o in enumerate(options) if o.get("recommended")), 1)
     default = 0 if current else rec_index
@@ -1176,7 +1187,8 @@ def pick(auto: bool = False) -> int:
         return 2
     if choice == "keep":
         return 0
-    if choice["current"] and (cfg.get("PROFILE") or "").strip():
+    if choice["current"] and ((cfg.get("PROFILE") or "").strip()
+                              or Path((cfg.get("MODEL_DIR") or "").strip()).is_dir()):
         return 0                          # already what .env says; leave it alone
     try:
         write_env(ENV_FILE, env_updates(choice, g.name))

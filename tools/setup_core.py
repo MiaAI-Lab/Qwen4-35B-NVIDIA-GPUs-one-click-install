@@ -417,7 +417,7 @@ def install_environment(cfg: dict, log, steps: Steps, cancelled=None) -> None:
 
     # --- pip / build tools -------------------------------------------------
     steps.start("pipbase")
-    if _stream(_pip("install", "--upgrade", "pip", "setuptools", "wheel",
+    if _stream(_pip("install", "--upgrade", "pip", "setuptools<82", "wheel",
                     "typing_extensions", "packaging", "ninja"), tee, cancelled=stop) != 0:
         raise SetupError("pip could not update itself.",
                          "Usually a proxy or antivirus blocking pypi.org. Retry, or set "
@@ -500,9 +500,15 @@ def install_environment(cfg: dict, log, steps: Steps, cancelled=None) -> None:
         if arch:
             env["TORCH_CUDA_ARCH_LIST"] = arch
         cuda_home = win_start.find_cuda_home(cfg)
-        if cuda_home:
-            env["CUDA_HOME"] = cuda_home
-            env.setdefault("CUDA_PATH", cuda_home)
+        if not cuda_home:
+            raise SetupError(
+                "CUDA_HOME is not set and no NVIDIA CUDA Toolkit (nvcc) was found.",
+                "Prebuilt exllamav3 wheels exist for Python 3.10-3.14 (which skip "
+                "compiling altogether). On Python " + tags.get("py", "this version")
+                + " or custom setups, install the NVIDIA CUDA Toolkit (or set "
+                "CUDA_HOME in .env) so nvcc is available.")
+        env["CUDA_HOME"] = cuda_home
+        env.setdefault("CUDA_PATH", cuda_home)
         jobs = cfg.get("MAX_JOBS") or env.get("MAX_JOBS")
         if not jobs:
             n = int(env.get("NUMBER_OF_PROCESSORS", "4") or "4")

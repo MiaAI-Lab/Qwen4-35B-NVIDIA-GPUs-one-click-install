@@ -462,7 +462,7 @@ def make_handler(setup: Setup):
                 for event in setup.follow(start):
                     self.wfile.write(b"data: " + json.dumps(event).encode("utf-8") + b"\n\n")
                     self.wfile.flush()
-                tail = {"i": len(setup.events), "type": "phase",
+                tail = {"i": setup._dropped + len(setup.events), "type": "phase",
                         "phase": setup.phase, "state": setup.state()}
                 self.wfile.write(b"data: " + json.dumps(tail).encode("utf-8") + b"\n\n")
                 self.wfile.flush()

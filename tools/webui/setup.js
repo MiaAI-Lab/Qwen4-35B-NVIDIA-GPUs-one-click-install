@@ -433,7 +433,7 @@ function apply(state) {
     $("#err-msg").textContent = e.message || "Something went wrong.";
     $("#err-hint").textContent = e.hint || "";
     renderSteps(state.steps, $("#err-steps"));
-    redrawLog($("#err-out"));
+    if (ui.phase !== "error") redrawLog($("#err-out"));
   }
   ui.phase = phase;
 }
@@ -454,6 +454,7 @@ $("#go").onclick = async () => {
     const token = $("#hf-token").value.trim();
     if (token) await post("/setup/token", { token });
     apply(await post("/setup/start", { quant: ui.chosen }));
+    if (!ui.eventSource) listen();
   } catch (e) {
     toast(e.message);
     $("#go").disabled = false;
@@ -470,6 +471,7 @@ $("#retry").onclick = async () => {
   $("#retry").disabled = true;
   try {
     apply(await post("/setup/start", {}));
+    if (!ui.eventSource) listen();
   } catch (e) {
     toast(e.message);
   } finally {
@@ -478,7 +480,10 @@ $("#retry").onclick = async () => {
 };
 
 $("#back").onclick = async () => {
-  try { apply(await post("/setup/refresh", {})); } catch (e) { toast(e.message); }
+  try {
+    apply(await post("/setup/refresh", {}));
+    if (!ui.eventSource) listen();
+  } catch (e) { toast(e.message); }
 };
 
 function toast(text) {
@@ -491,7 +496,9 @@ function toast(text) {
 
 /* ----------------------------------------------------------- streaming -- */
 function listen() {
+  if (ui.eventSource) ui.eventSource.close();
   const src = new EventSource("/setup/events?from=" + ui.events);
+  ui.eventSource = src;
   src.onmessage = (m) => {
     let e;
     try { e = JSON.parse(m.data); } catch (err) { return; }
@@ -509,9 +516,13 @@ function listen() {
   };
   src.onerror = () => {
     src.close();
-    // the setup server closes its socket when it hands over to the model
-    // server; in every other case this is a hiccup worth retrying
-    setTimeout(() => { if (ui.phase !== "done") listen(); }, 1200);
+    if (ui.eventSource === src) ui.eventSource = null;
+    // the setup server closes its socket on terminal phases or handover;
+    // do not reconnect on done/error (reconnecting on error would re-run
+    // redrawLog and yank the user's scroll position back to the bottom).
+    setTimeout(() => {
+      if (ui.phase !== "done" && ui.phase !== "error" && !ui.eventSource) listen();
+    }, 1200);
   };
 }
 
