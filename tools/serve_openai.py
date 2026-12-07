@@ -60,7 +60,7 @@ Launch (from repo root; 16 GB NVIDIA recipe):
   .venv/bin/python tools/serve_openai.py \
       -m models/Qwen4-35B-A3B-EXL3-2.0bpw -gs 14.7 -cs 262144 -cq 4 --port 8888
 """
-import argparse, asyncio, json, os, re, sys, time, threading, uuid
+import argparse, asyncio, atexit, json, os, re, sys, time, threading, uuid
 import token_budget          # tools/token_budget.py: cache-fit clamp on max_tokens
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from aiohttp import web
@@ -366,7 +366,26 @@ def _quiet_triton():
         if leftover and not _is_triton_remark(leftover):
             os.write(saved, buf)
 
-    threading.Thread(target = pump, daemon = True, name = "quiet-triton").start()
+    t = threading.Thread(target = pump, daemon = True, name = "quiet-triton")
+    t.start()
+
+    def _flush_on_exit():
+        try:
+            sys.stderr.flush()
+        except Exception:
+            pass
+        try:
+            os.dup2(saved, 2)       # closes pipe write end so pump sees EOF
+        except OSError:
+            pass
+        t.join(timeout = 1.0)
+        for fd in (saved, rfd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    atexit.register(_flush_on_exit)
 
 
 def _cap_process_vram(gb):
@@ -393,6 +412,67 @@ def _cap_process_vram(gb):
           f"{total / 1024**3:.1f} GB device)", flush = True)
 
 
+def _patch_exl3_gated_residual():
+    """Backport turboderp-org/exllamav3#694 onto ExLlamaV3 v1.7.0.
+
+    Published Qwen4-35B-A3B and Cyber-Frost-35B EXL3 checkpoints store
+    GatedResidual's input_mix_weight_{down,up} projections as EXL3 trellis
+    tensors instead of dense .weight tensors. ExLlamaV3 v1.7.0 only looks for
+    .weight and fails with ValueError; upstream PR #694 (merged to dev after
+    v1.7.0) adds _load_proj_weight() to reconstruct them on load.
+    No-op once the installed engine already carries _load_proj_weight.
+    """
+    try:
+        from exllamav3.modules import hyperconnections as _hc
+    except ImportError:
+        return False
+    GatedResidual = getattr(_hc, "GatedResidual", None)
+    if GatedResidual is None or hasattr(GatedResidual, "_load_proj_weight"):
+        return False
+
+    import torch
+    from exllamav3.modules.linear import Linear
+
+    @staticmethod
+    def _load_proj_weight(config, key_prefix: str, device: torch.device) -> torch.Tensor:
+        stc = config.stc
+        w_key = f"{key_prefix}.weight"
+        if stc.has_tensor(w_key) or not stc.has_tensor_group(
+            key_prefix, [["sv", "svh"], ["su", "suh"], "trellis"]
+        ):
+            return stc.get_tensor(w_key, device, no_defer = True, arena = False)
+
+        # Fallback for checkpoints with EXL3-quantized hyper-connection projections
+        trellis_key = f"{key_prefix}.trellis"
+        shape = stc.find_stc(trellis_key).get_tensor_meta(trellis_key)[trellis_key]["shape"]
+        in_f, out_f = shape[0] * 16, shape[1] * 16
+        recon_dev = device if device.type != "cpu" else (
+            torch.device("cuda") if torch.cuda.is_available() else device
+        )
+        with stc.eager_load():
+            lin = Linear(config, key_prefix, in_f, out_f, qmap = None, pad_to = 16)
+            lin.load(recon_dev)
+            w = lin.inner.get_weight_tensor().T.to(device = device, dtype = torch.half).contiguous()
+            lin.unload()
+        return w
+
+    def _patched_load(self, device: torch.device, keep_source_weights: bool = False, **kwargs):
+        super(GatedResidual, self).load(device, **kwargs)
+        stc = self.config.stc
+        self.norm_w_raw = stc.get_tensor(f"{self.key}.hc_norm.weight", device, no_defer = True)
+        down = self._load_proj_weight(self.config, f"{self.key}.input_mix_weight_down", device)
+        up = self._load_proj_weight(self.config, f"{self.key}.input_mix_weight_up", device)
+        inject = stc.get_tensor(
+            f"{self.key}.block_inject_weight.weight", device,
+            no_defer = True, arena = False,
+        ) if self.use_combine else None
+        self._prepare(down, up, inject, keep_source_weights)
+
+    GatedResidual._load_proj_weight = _load_proj_weight
+    GatedResidual.load = _patched_load
+    return True
+
+
 def build_model(argv, use_draft = True):
     from argparse import ArgumentParser
 
@@ -412,6 +492,7 @@ def build_model(argv, use_draft = True):
         pass
 
     from exllamav3 import model_init, Generator
+    _patch_exl3_gated_residual()
     parser = ArgumentParser()
     model_init.add_args(parser, add_draft_model_args = use_draft)
     args = parser.parse_args(argv)
