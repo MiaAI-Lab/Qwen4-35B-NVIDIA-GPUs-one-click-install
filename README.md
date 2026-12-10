@@ -14,14 +14,14 @@
 A serving kit for [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) using
 **[Mia-AiLab](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)**'s EXL3 quants, on one consumer
 NVIDIA card. It picks a quant that fits the card it finds, installs its own Python
-environment (ExLlamaV3 v1.7.0), downloads the weights, serves an **OpenAI-compatible** endpoint, and
+environment (ExLlamaV3 v1.7.1), downloads the weights, serves an **OpenAI-compatible** endpoint, and
 opens a chat UI. Windows and Linux, same behaviour.
 
 Every quant in the menu comes from the
 [Mia-AiLab Qwen4-35B collection](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
-(from `2.0bpw` at 10.46 GiB VRAM up to `24GB` / `4.0bpw` at 18.51 GiB VRAM; the
-same collection also includes `Cyber-Frost-35B-EXL3-*` quants, which can be used as
-a drop-in `HF_TARGET_REPO` override in `.env`). Which quant you get is
+(`EXL3-v2` builds, from `v2-12GB` / `2.0 bpw` at 10.15 GiB text weights up to `v2-24GB` / `4.0 bpw` at 17.65 GiB text weights; the
+same collection also includes `Cyber-Frost-35B-EXL3-v2-*` quants, which can be selected
+in setup or used as a drop-in `HF_TARGET_REPO` override in `.env`). Which quant you get is
 [decided by your VRAM](#what-the-launcher-picks-for-your-gpu) at setup, and you can
 change it any time.
 
@@ -37,7 +37,7 @@ change it any time.
 | Driver | 570 or newer (the default PyTorch build is cu128). |
 | Python | **3.11 or newer, 64-bit.** The only thing you install by hand. |
 | Node | **22.19+** from [nodejs.org](https://nodejs.org/) (current dsh). Older LTS (20) warns `EBADENGINE` and the chat UI may fail. Without Node, `/v1` still serves; the launcher says what is missing. |
-| Disk | 53.2–61.9 GB per quant (includes the 40.96 GB Engram PLE n-gram table streamed from disk by ExLlamaV3), plus several GB for the Python environment and PyTorch. |
+| Disk | 21.7–29.2 GiB per quant (includes the 9.84 GiB quantized Engram PLE n-gram table memory-mapped by ExLlamaV3), plus several GB for the Python environment and PyTorch. |
 
 **Not needed:** CUDA Toolkit, Visual Studio Build Tools, Git. The engine arrives as a
 [prebuilt wheel](#prebuilt-wheels-no-compiler-needed); compiling is the fallback for
@@ -302,32 +302,26 @@ Linux:    .venv/bin/python tools/profiles.py --list --vram 16 --variant cyber
 Both the console wizard and the web setup page ask you to choose **Stock**
 (`Qwen4-35B-A3B`) or **Cyber Abliterated** (`Cyber-Frost-35B`) first, and then
 show the quants from [Mia-AiLab/qwen4-35b](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
-that fit your GPU's VRAM. Every quant includes the built-in MTP head (`DRAFT=mtp`),
-BF16 vision tower (`model.visual.*`, ~0.87 GiB when `VISION=auto`; skipped when
-`VISION=off` for text-only / 12 GB GPUs), and disk-streamed Engram PLE n-gram
-embeddings.
+that fit your GPU's VRAM. Every quant uses the **EXL3 v2** pipeline with the
+built-in MTP head (`DRAFT=mtp`), BF16 vision tower (`model.visual.*`, ~0.83 GiB
+when `VISION=auto`; skipped when `VISION=off` for text-only / 12 GB GPUs), and
+a 9.84 GiB quantized Engram PLE n-gram table (`ngram_embedding.safetensors`).
 
 #### Stock — `Qwen/Qwen4-35B-A3B`
 
-| Quant | Hugging Face Repo | GPU Weights (text / +vision) | Disk | Assistant KL vs BF16 |
+| Quant | Hugging Face Repo | GPU Weights (text / +vision) | Total Disk | Assistant KL vs BF16 |
 | --- | --- | ---: | ---: | ---: |
-| `4.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB) | 17.64 / 18.51 GiB | 61.9 GB | 0.01561 (*near-lossless*) |
-| `3.5 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw) | 15.77 / 16.64 GiB | 59.9 GB | 0.01987 (*excellent*) |
-| `3.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw) | 13.84 / 14.71 GiB | 57.8 GB | 0.02743 (*very good*) |
-| `2.67 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB) | 12.12 / 12.99 GiB | 56.0 GB | 0.03877 (*good (16GB)*) |
-| `2.5 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw) | 11.50 / 12.37 GiB | 55.3 GB | 0.04569 (*good*) |
-| `2.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw) | 9.59 / 10.46 GiB | 53.2 GB | 0.07526 (*fair*) |
+| `4.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-24GB](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-24GB) | 17.65 / 18.48 GiB | 29.18 GiB | 0.0148 (*near-lossless*) |
+| `2.5 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-16GB](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-16GB) | 12.03 / 12.86 GiB | 23.55 GiB | 0.0417 (*good (16GB)*) |
+| `2.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB) | 10.15 / 10.98 GiB | 21.68 GiB | 0.0716 (*fair (12GB)*) |
 
 #### Cyber Abliterated — `Blackfrost-AI/Cyber-Frost-35B`
 
-| Quant | Hugging Face Repo | GPU Weights (text / +vision) | Disk | Assistant KL vs BF16 |
+| Quant | Hugging Face Repo | GPU Weights (text / +vision) | Total Disk | Assistant KL vs BF16 |
 | --- | --- | ---: | ---: | ---: |
-| `4.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-24GB](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-24GB) | 17.64 / 18.51 GiB | 61.5 GB | 0.01196 (*near-lossless*) |
-| `3.5 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw) | 15.77 / 16.64 GiB | 59.4 GB | 0.01577 (*excellent*) |
-| `3.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw) | 13.84 / 14.71 GiB | 57.4 GB | 0.02063 (*very good*) |
-| `2.67 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-16GB](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-16GB) | 12.12 / 12.99 GiB | 56.0 GB | 0.02917 (*good (16GB)*) |
-| `2.5 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw) | 11.50 / 12.37 GiB | 55.3 GB | 0.03443 (*good*) |
-| `2.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw) | 9.59 / 10.46 GiB | 53.2 GB | 0.05549 (*fair*) |
+| `4.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-v2-24GB](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-v2-24GB) | 17.65 / 18.48 GiB | 29.20 GiB | 0.0118 (*near-lossless*) |
+| `2.5 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-v2-16GB](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-v2-16GB) | 12.03 / 12.86 GiB | 23.57 GiB | 0.0320 (*good (16GB)*) |
+| `2.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB) | 10.15 / 10.98 GiB | 21.70 GiB | 0.0556 (*fair (12GB)*) |
 
 ---
 
@@ -408,7 +402,7 @@ workspace folder in it before the first message.
 | --- | --- |
 | Base URL | `http://127.0.0.1:8888/v1` (or host `http://127.0.0.1:8888` if the app appends `/v1` itself) |
 | API key | `local` (ignored) |
-| Model id | whatever `MODEL_ID` in `.env` says — e.g. `qwen4-35b-a3b-exl3-2.5bpw` for the 2.5 bpw quant. `simplex status` prints it, and so does `GET /v1/models`. |
+| Model id | whatever `MODEL_ID` in `.env` says — e.g. `qwen4-35b-a3b-exl3-v2-16gb` for the 2.5 bpw quant. `simplex status` prints it, and so does `GET /v1/models`. |
 
 Chatbox, Open WebUI, Continue, Cursor's custom endpoint, Cherry Studio (below), a
 `curl`, an SDK, another machine on your network — all of them work against that base
@@ -425,7 +419,7 @@ tools/RAG UI and are fine running Docker.
 curl http://127.0.0.1:8888/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen4-35b-a3b-exl3-2.5bpw",
+    "model": "qwen4-35b-a3b-exl3-v2-16gb",
     "messages": [{"role": "user", "content": "What is the weather in Tel Aviv?"}],
     "tools": [{
       "type": "function",
@@ -447,7 +441,7 @@ Plain chat (no tools):
 ```bash
 curl http://127.0.0.1:8888/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"qwen4-35b-a3b-exl3-2.5bpw","messages":[{"role":"user","content":"Hi"}]}'
+  -d '{"model":"qwen4-35b-a3b-exl3-v2-16gb","messages":[{"role":"user","content":"Hi"}]}'
 ```
 
 **Images.** The quants keep Qwen4's BF16 vision tower and the server loads it by
@@ -566,7 +560,7 @@ Simplex looks for one in this order:
 
 Step 2 resolves to one exact URL rather than pointing pip at the release page, and
 that distinction matters. The CUDA line and torch version live in the wheel's *local
-version* (`1.7.0+cu128.torch2.10.0`), which pip does not match against anything:
+version* (`1.7.1+cu128.torch2.10.0`), which pip does not match against anything:
 given `--find-links` it filters on the Python and platform tags only, then takes the
 highest version string. A torch 2.10 environment would be handed the torch 2.11
 build, and the failure arrives later as an undefined-symbol `ImportError` that reads
@@ -591,12 +585,12 @@ That prints the venv's tags, the torch version and CUDA line found, and the whee
 would install. `wheels/README.md` covers the override cases and the recipe for
 building one yourself.
 
-**Engine version.** This kit requires **ExLlamaV3 v1.7.0** (the release that adds
-Qwen4 MoE support), for every `DRAFT` value. The launchers install the `v1.7.0`
+**Engine version.** This kit requires **ExLlamaV3 v1.7.1** (required for Qwen4 EXL3 v2
+quantized Engram tables), for every `DRAFT` value. The launchers install the `v1.7.1`
 git tag (or the matching release wheel), and both start paths refuse to run against
 any other version.
 **Upgrading from an older `.venv`:** delete the old `.venv` folder and start again;
-the first run rebuilds it with v1.7.0 and `transformers`. Weights in `models/` are kept.
+the first run rebuilds it with v1.7.1, `transformers`, `tiktoken`, and `xgrammar`. Weights in `models/` are kept.
 Engine: [ExLlamaV3](https://github.com/turboderp-org/exllamav3).
 
 ---

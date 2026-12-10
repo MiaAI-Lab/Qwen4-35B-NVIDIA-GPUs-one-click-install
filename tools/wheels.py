@@ -154,24 +154,24 @@ def cuda_tag(driver_index_url: str = "") -> str:
 
 # --------------------------------------------------- the engine's release -----
 
-# What turboderp-org/exllamav3 v1.7.0 actually published. Written down rather
+# What turboderp-org/exllamav3 v1.7.1 actually published. Written down rather
 # than discovered, because setup has to be able to say what it will do before
 # it has a network - and because the answer has to be exact.
 #
 # Why exact: the CUDA line and the torch version live in the wheel's *local
-# version* ("1.7.0+cu128.torch2.10.0"), which pip does not match against
+# version* ("1.7.1+cu128.torch2.10.0"), which pip does not match against
 # anything. Point pip at the release with --find-links and it filters on the
 # Python and platform tags only, then takes the highest version string - so a
 # torch 2.10 venv is happily handed the torch2.11 build, and the failure comes
 # later as an undefined-symbol ImportError that reads like a corrupt install.
 # So the wheel is resolved here and pip is given one URL it cannot argue with.
 ENGINE_PACKAGE = "exllamav3"
-ENGINE_VERSION = "1.7.0"
+ENGINE_VERSION = "1.7.1"
 ENGINE_RELEASE = ("https://github.com/turboderp-org/exllamav3/releases/download/"
                   f"v{ENGINE_VERSION}/")
 
 # cuda line -> torch version -> the cp tags built for it (same on both platforms).
-# Taken from the v1.7.0 release's asset list. The ROCm wheels in that release are
+# Taken from the v1.7.1 release's asset list. The ROCm wheels in that release are
 # not listed; the kit is NVIDIA only.
 ENGINE_WHEELS: dict[str, dict[str, tuple[str, ...]]] = {
     "cu128": {
@@ -208,6 +208,7 @@ ENGINE_WHEELS_LEGACY: dict[str, dict[str, tuple[str, ...]]] = {
 }
 ENGINE_TABLES = {
     ENGINE_VERSION: ENGINE_WHEELS,
+    "1.7.0": ENGINE_WHEELS,
     "1.6.7": ENGINE_WHEELS,
     ENGINE_VERSION_LEGACY: ENGINE_WHEELS_LEGACY,
 }

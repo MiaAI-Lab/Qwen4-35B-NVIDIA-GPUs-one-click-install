@@ -32,8 +32,8 @@ ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
 
 ENGINE_PACKAGE = "exllamav3"
-ENGINE_VERSION = "1.7.0"
-EXTRA_PACKAGES: tuple[str, ...] = ("transformers",)   # chat template needs it (tools/dflash2.py)
+ENGINE_VERSION = "1.7.1"
+EXTRA_PACKAGES: tuple[str, ...] = ("transformers", "tiktoken", "xgrammar")   # chat template / Qwen4Tokenizer needs them
 
 
 class SetupError(RuntimeError):

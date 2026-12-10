@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Windows launcher (called by windows\\start.bat). Port of linux/start.sh:
 
-  first run  -> venv, torch, ExLlamaV3 v1.7.0 (prebuilt wheel or CUDA compile), server deps
+  first run  -> venv, torch, ExLlamaV3 v1.7.1 (prebuilt wheel or CUDA compile), server deps
   every run  -> download weights if missing, serve, then start the DeepSeek
                 Harness against it and open that once the server is Ready
                 (UI in .env: browser | server | no; see tools/dsh.py).
@@ -22,8 +22,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VENV_PY = ROOT / ".venv" / "Scripts" / "python.exe"
-ENGINE_VERSION = "1.7.0"
-EXTRA_PACKAGES: tuple[str, ...] = ("transformers",)   # chat template needs it (tools/dflash2.py)
+ENGINE_VERSION = "1.7.1"
+EXTRA_PACKAGES: tuple[str, ...] = ("transformers", "tiktoken", "xgrammar")   # chat template / Qwen4Tokenizer needs them
 ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
 SERVE = ROOT / "tools" / "serve_openai.py"
@@ -32,7 +32,7 @@ DEFAULT_ENGINE = f"git+https://github.com/turboderp-org/exllamav3.git@v{ENGINE_V
 # cu128 and cu132 only, so torch from cu130 would mean no prebuilt engine
 # exists and every user compiles. cu128 covers Blackwell (driver 570+).
 DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
-DEFAULT_REPO = "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw"
+DEFAULT_REPO = "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB"
 RESTART_CODE = 87        # the server asks for a reload (a model switch)
 
 # ASCII-only palette (cmd.exe OEM pages turn UTF-8 dashes into garbage).

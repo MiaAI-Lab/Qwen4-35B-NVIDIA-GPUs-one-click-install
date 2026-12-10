@@ -2,6 +2,34 @@
 
 Notable changes to this kit. Newest first.
 
+## v1.5 (2026-12-11)
+
+### Changed
+- **Switched Stock and Cyber-Frost quants to EXL3 v2** from
+  [`Mia-AiLab/qwen4-35b`](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
+  (`Qwen4-35B-A3B-EXL3-v2-{12GB,16GB,24GB}` and
+  `Cyber-Frost-35B-EXL3-v2-{12GB,16GB,24GB}`), reducing total disk footprint
+  to `21.7–29.2 GiB` via the `9.84 GiB` quantized Engram table.
+- **Bumped ExLlamaV3 to `v1.7.1`** (required for EXL3 v2 quantized Engram
+  tables) in `tools/wheels.py`, `tools/setup_core.py`, `tools/dflash2.py`,
+  `tools/win_start.py`, `linux/start.sh`, `.env.example`, and `README.md`.
+- Added `tiktoken` and `xgrammar` to `EXTRA_PACKAGES` / `_extra_pkgs` for
+  `Qwen4Tokenizer` (`tokenization_qwen4.py`).
+
+### Fixed
+- Patched `tools/serve_openai.py` for the `Qwen4ChatEncoder`
+  (`encoding_qwen4.py` / `tokenization_qwen4.py`) shipped in EXL3 v2:
+  - `_ensure_hf_tokenizer()` pre-loads `tokenizer.hf_tokenizer` with
+    `trust_remote_code=True` when `tokenization_qwen4.py` is present.
+  - `thinking_kwargs()` normalizes `enable_thinking` and `reasoning_effort`
+    (`"off"`/`"none"`, or `enable_thinking=False` paired with a reasoning
+    effort) so `Qwen4ChatEncoder.normalize_thinking_controls()` never rejects
+    valid OpenAI requests.
+
+### Upgrading
+Delete the old `.venv` folder and start again; the first run reinstalls
+ExLlamaV3 `v1.7.1`, `transformers`, `tiktoken`, and `xgrammar`.
+
 ## Unreleased
 
 ### Fixed

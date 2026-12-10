@@ -54,6 +54,13 @@ class CudaHomeAndWheelsTest(unittest.TestCase):
                     found = win_start.find_cuda_home({})
             self.assertEqual(Path(found).resolve(), Path(tmp).resolve())
 
+    def test_171_engine_wheel_resolves(self):
+        tags = {"py": "cp312", "plat": "linux_x86_64"}
+        url = wheels.engine_wheel_url(tags, "2.10.0", "cu128")
+        self.assertEqual(wheels.ENGINE_VERSION, "1.7.1")
+        self.assertIsNotNone(url)
+        self.assertIn("exllamav3-1.7.1+cu128.torch2.10.0", url)
+
     def test_167_engine_wheel_still_resolves(self):
         tags = {"py": "cp314", "plat": "linux_x86_64"}
         url = wheels.engine_wheel_url(tags, "2.13.0", "cu132", engine="1.6.7")
@@ -67,11 +74,26 @@ class VramPlannerTest(unittest.TestCase):
         self.assertEqual(budget, 10.7)
         self.assertEqual(options, [])
 
-    def test_16gb_card_267bpw_leaves_headroom_for_mtp(self):
+    def test_16gb_card_25bpw_leaves_headroom_for_mtp(self):
         budget, options = profiles.plan(16.0, want_vision=False)
         self.assertEqual(budget, 14.7)
-        q267 = next(o for o in options if o["quant"] == "2.67")
-        self.assertLessEqual(q267["ctx"], 98304)
+        q25 = next(o for o in options if o["quant"] == "2.5")
+        self.assertEqual(q25["repo"], "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-16GB")
+        self.assertLessEqual(q25["ctx"], 98304)
+
+    def test_v2_quant_lists_for_stock_and_cyber(self):
+        stock_repos = [q.repo for q in profiles.quants_for("stock")]
+        cyber_repos = [q.repo for q in profiles.quants_for("cyber")]
+        self.assertEqual(stock_repos, [
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-24GB",
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-16GB",
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB",
+        ])
+        self.assertEqual(cyber_repos, [
+            "Mia-AiLab/Cyber-Frost-35B-EXL3-v2-24GB",
+            "Mia-AiLab/Cyber-Frost-35B-EXL3-v2-16GB",
+            "Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB",
+        ])
 
     def test_24gb_card_4bpw_leaves_headroom_for_mtp(self):
         budget, options = profiles.plan(24.0, want_vision=False)
@@ -107,6 +129,44 @@ class ReasoningSplitTest(unittest.TestCase):
         reasoning, content = serve_openai.split_reasoning("thought</think>\nanswer", started_in_think=True)
         self.assertEqual(reasoning, "thought")
         self.assertEqual(content, "answer")
+
+
+class Qwen4ChatEncoderCompatTest(unittest.TestCase):
+    def test_thinking_kwargs_avoids_conflicting_settings(self):
+        tok = mock.MagicMock()
+        with mock.patch("serve_openai.supported_efforts", return_value=["low", "high", "xhigh"]):
+            self.assertEqual(
+                serve_openai.thinking_kwargs(tok, False, "high"),
+                {"enable_thinking": False},
+            )
+            self.assertEqual(
+                serve_openai.thinking_kwargs(tok, True, "off"),
+                {"enable_thinking": False},
+            )
+            self.assertEqual(
+                serve_openai.thinking_kwargs(tok, True, "none"),
+                {"enable_thinking": False},
+            )
+            self.assertEqual(
+                serve_openai.thinking_kwargs(tok, True, "high"),
+                {"enable_thinking": True, "reasoning_effort": "high"},
+            )
+            self.assertEqual(
+                serve_openai.thinking_kwargs(tok, True, "medium"),
+                {"enable_thinking": True},
+            )
+
+    def test_ensure_hf_tokenizer_uses_trust_remote_code_for_qwen4(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tokenization_qwen4.py").write_text("# qwen4", encoding="utf-8")
+            tok = type("Tok", (), {"hf_tokenizer": None})()
+            fake_auto = mock.MagicMock()
+            fake_auto.from_pretrained.return_value = "loaded-qwen4-tok"
+            fake_tf = type("TF", (), {"AutoTokenizer": fake_auto})()
+            with mock.patch.dict(sys.modules, {"transformers": fake_tf}):
+                serve_openai._ensure_hf_tokenizer(tok, tmp)
+            fake_auto.from_pretrained.assert_called_once_with(tmp, trust_remote_code=True)
+            self.assertEqual(tok.hf_tokenizer, "loaded-qwen4-tok")
 
 
 if __name__ == "__main__":

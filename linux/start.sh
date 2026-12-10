@@ -206,16 +206,16 @@ _load_env() {
 _load_env
 
 # --- which engine, which venv ---------------------------------------------
-# Every DRAFT value runs on ExLlamaV3 1.7.0 in the one .venv, so switching DRAFT
-# back and forth never reinstalls anything. transformers is installed with it:
-# the chat template imports it and the engine no longer pulls it in.
+# Every DRAFT value runs on ExLlamaV3 1.7.1 in the one .venv, so switching DRAFT
+# back and forth never reinstalls anything. transformers, tiktoken, and xgrammar
+# are installed with it: the Qwen4 tokenizer/encoder imports them.
 # DRAFT=dflash2 (tools/dflash2.py) is not supported for Qwen4-35B-A3B and is
 # refused here, before a download exists.
 VENV=".venv"
-ENGINE_VERSION="1.7.0"
+ENGINE_VERSION="1.7.1"
 _wheel_engine=(--engine-version "$ENGINE_VERSION")
-_extra_pkgs=(transformers)   # tools/dflash2.py EXTRA_PACKAGES
-_extra_probe=", transformers"
+_extra_pkgs=(transformers tiktoken xgrammar)   # tools/dflash2.py EXTRA_PACKAGES
+_extra_probe=", transformers, tiktoken, xgrammar"
 _dflash2=0
 if [ "$(echo "${DRAFT:-}" | tr '[:upper:]' '[:lower:]')" = "dflash2" ]; then
     if [ -z "$_pyprof" ]; then
@@ -332,9 +332,9 @@ if [ ! -x "$VENV/bin/python" ] \
         _engine_src="."
         _engine_note="local engine repo — compiling CUDA kernels"
     else
-        # Pinned to the v1.7.0 tag, so the install is exactly the release the
-        # kit is validated against (the quant needs v1.4.4+ for its quantized
-        # vision tower).
+        # Pinned to the v1.7.1 tag, so the install is exactly the release the
+        # kit is validated against (v2 quants also require v1.7.1+ for their
+        # quantized Engram table).
         _engine_src="${EXL3_REPO:-git+https://github.com/turboderp-org/exllamav3.git@v$ENGINE_VERSION}"
         _engine_note="exllamav3 engine — clone + compile CUDA kernels"
     fi
@@ -388,7 +388,7 @@ export PATH="$(pwd)/$VENV/bin:$PATH"
 # --- engine version guard ---------------------------------------------------
 # The exact version is mandatory: this quant ships a quantized vision tower
 # (vision_bits 3), which builds older than v1.4.4 decode incorrectly, and stock
-# v1.7.0 is what this kit is validated against.
+# v1.7.1 is what this kit is validated against (and required for EXL3 v2 quants).
 if ! "$PYTHON" -c "import sys; from exllamav3.version import __version__ as v; sys.exit(0 if v == \"$ENGINE_VERSION\" else (print(\" !! unexpected exllamav3 version:\", v) or 1))" 2>/dev/null; then
     _gotver="$("$PYTHON" -c 'from exllamav3.version import __version__; print(__version__)' 2>/dev/null || echo unknown)"
     echo "ERROR: this kit requires ExLlamaV3 v$ENGINE_VERSION, but the venv has '$_gotver'." >&2
@@ -467,7 +467,7 @@ DRAFT="$(echo "$DRAFT" | tr '[:upper:]' '[:lower:]')"
 
 # --- auto-download from the Hub if missing --------------------
 # Set HF_TOKEN=<token> in .env, or `hf auth login`.
-HF_TARGET_REPO="${HF_TARGET_REPO:-Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw}"
+HF_TARGET_REPO="${HF_TARGET_REPO:-Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB}"
 
 dl_model() {   # dl_model <repo_id> <dir> <label> [revision; default HF_REVISION] [required file; "" = none]
     local repo="$1" dir="$2" label="$3" revision="${4-${HF_REVISION:-}}" required="${5-tokenizer.json}"

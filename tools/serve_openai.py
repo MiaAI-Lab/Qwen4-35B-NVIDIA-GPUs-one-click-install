@@ -58,17 +58,17 @@ Tool calling (Qwen4 XML format):
 
 Launch (from repo root; 16 GB NVIDIA recipe):
   .venv/bin/python tools/serve_openai.py \
-      -m models/Qwen4-35B-A3B-EXL3-2.0bpw -gs 14.7 -cs 262144 -cq 4 --port 8888
+      -m models/Qwen4-35B-A3B-EXL3-v2-12GB -gs 14.7 -cs 262144 -cq 4 --port 8888
 """
 import argparse, asyncio, atexit, json, os, re, sys, time, threading, uuid
 import token_budget          # tools/token_budget.py: cache-fit clamp on max_tokens
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from aiohttp import web
 
-MODEL_DIR = "models/Qwen4-35B-A3B-EXL3-2.0bpw"
+MODEL_DIR = "models/Qwen4-35B-A3B-EXL3-v2-12GB"
 DRAFT_DIR = "mtp"   # default drafting method: MTP head (no external draft model)
 PORT = 8888
-MODEL_ID = "qwen4-35b-a3b-exl3-2.0bpw"
+MODEL_ID = "qwen4-35b-a3b-exl3-v2-12gb"
 
 gen_lock = threading.Lock()          # serialize generation (batch-1 draft)
 vision = {"model": None, "max_pixels": 1048576, "reason": "not loaded"}
@@ -473,6 +473,30 @@ def _patch_exl3_gated_residual():
     return True
 
 
+def _ensure_hf_tokenizer(tokenizer, model_dir):
+    """Pre-load tokenizer.hf_tokenizer with trust_remote_code=True when needed.
+
+    ExLlamaV3 v1.7.1 calls AutoTokenizer.from_pretrained(self.config.directory)
+    without trust_remote_code=True, which refuses custom tokenizers such as
+    Qwen4Tokenizer (tokenization_qwen4.py + encoding_qwen4.py) shipped in EXL3 v2
+    checkpoints.
+    """
+    if tokenizer is None or getattr(tokenizer, "hf_tokenizer", None) is not None:
+        return
+    if not model_dir:
+        return
+    from transformers import AutoTokenizer
+    use_remote = os.path.isfile(os.path.join(model_dir, "tokenization_qwen4.py"))
+    try:
+        tokenizer.hf_tokenizer = AutoTokenizer.from_pretrained(
+            model_dir, **({"trust_remote_code": True} if use_remote else {}))
+    except Exception:                                    # noqa: BLE001
+        if use_remote:
+            raise
+        tokenizer.hf_tokenizer = AutoTokenizer.from_pretrained(
+            model_dir, trust_remote_code=True)
+
+
 def build_model(argv, use_draft = True):
     from argparse import ArgumentParser
 
@@ -513,6 +537,7 @@ def build_model(argv, use_draft = True):
     else:
         model, config, cache, tokenizer = model_init.init(args, progress = True)
         generator = Generator(model, cache, tokenizer)
+    _ensure_hf_tokenizer(tokenizer, getattr(config, "directory", None))
     return generator, tokenizer, config
 
 
@@ -806,9 +831,10 @@ def supported_efforts(tokenizer):
 def template_effort(tokenizer, effort):
     """Kwargs to pass through to the template for `effort`, or nothing.
 
-    "high" is the word the OpenAI API uses and the word the UI offers; this
-    template spells the same idea "xhigh" and raises on "high". Translate
-    rather than let a valid-looking request blow up in the renderer."""
+    "high" is the word the OpenAI API uses and the word the UI offers; Jinja
+    templates may spell the same idea "xhigh" and raise on "high", while
+    Qwen4ChatEncoder accepts both. Translate when needed rather than let a
+    valid-looking request blow up in the renderer."""
     if not effort:
         return {}
     levels = supported_efforts(tokenizer)
@@ -819,6 +845,19 @@ def template_effort(tokenizer, effort):
         want = {"high": "xhigh", "xhigh": "high", "max": "xhigh",
                 "minimal": "low", "none": None, "off": None}.get(want)
     return {"reasoning_effort": want} if want in levels else {}
+
+
+def thinking_kwargs(tokenizer, enable_thinking, reasoning_effort):
+    """Build (enable_thinking, reasoning_effort) kwargs compatible with both
+    Jinja chat templates and Qwen4ChatEncoder (encoding_qwen4.py).
+
+    Qwen4ChatEncoder rejects (enable_thinking=False, reasoning_effort='high')
+    and (enable_thinking=True, reasoning_effort='off') as conflicting settings.
+    """
+    effort_norm = str(reasoning_effort).strip().lower() if reasoning_effort is not None else ""
+    if enable_thinking is False or effort_norm in ("off", "none"):
+        return {"enable_thinking": False}
+    return {"enable_thinking": enable_thinking, **template_effort(tokenizer, reasoning_effort)}
 
 
 def generate_full(generator, tokenizer, messages, max_tokens, temperature,
@@ -857,8 +896,7 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                           for img in images]
         rendered = tokenizer.hf_render_chat_template(
             messages, add_generation_prompt = True,
-            enable_thinking = enable_thinking, tools = tools,
-            **template_effort(tokenizer, reasoning_effort))
+            tools = tools, **thinking_kwargs(tokenizer, enable_thinking, reasoning_effort))
         n = rendered.count(IMAGE_TRIPLE)
         if n != len(embeddings):
             raise ValueError(f"chat template rendered {n} image slot(s) for "
@@ -870,8 +908,7 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
     else:
         input_ids = tokenizer.hf_chat_template(
             messages, add_generation_prompt = True,
-            enable_thinking = enable_thinking, tools = tools,
-            **template_effort(tokenizer, reasoning_effort))
+            tools = tools, **thinking_kwargs(tokenizer, enable_thinking, reasoning_effort))
     prompt_toks = int(input_ids.shape[-1])
     # The engine prices a job as prompt + max_new_tokens against the whole KV
     # cache; ask for less than what is left rather than be refused
