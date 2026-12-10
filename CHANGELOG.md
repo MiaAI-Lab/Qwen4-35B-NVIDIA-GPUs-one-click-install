@@ -16,7 +16,15 @@ Notable changes to this kit. Newest first.
 - Added `tiktoken` and `xgrammar` to `EXTRA_PACKAGES` / `_extra_pkgs` for
   `Qwen4Tokenizer` (`tokenization_qwen4.py`).
 
+### Added
+- `tools/serve_openai.py` now reports prompt-cache hits in
+  `usage.prompt_tokens_details.cached_tokens` for both streaming and
+  non-streaming responses (#6). Thanks to Chafik Moalem (@cmoalem).
+
 ### Fixed
+- `linux/start.sh` now passes `--vision off` to `tools/serve_openai.py` when
+  `VISION=off` (or `0`/`false`/`no`/`none`), matching `tools/win_start.py`
+  (PR #9). Thanks to @Nipale-ai.
 - Patched `tools/serve_openai.py` for the `Qwen4ChatEncoder`
   (`encoding_qwen4.py` / `tokenization_qwen4.py`) shipped in EXL3 v2:
   - `_ensure_hf_tokenizer()` pre-loads `tokenizer.hf_tokenizer` with

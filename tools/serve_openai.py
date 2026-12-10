@@ -1031,7 +1031,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
     reasoning, content = split_reasoning(content, started_in_think=bool(enable_thinking))
     if finish == "length" and reasoning and not content and not calls:
         content = '[No answer: reasoning consumed the token budget; raise max_tokens or send reasoning_effort="none"]'
-    return text, calls, finish, prompt_toks, out_toks, reasoning, content
+    cached = int((attempt.get("eos") or {}).get("cached_tokens") or 0)
+    return text, calls, finish, prompt_toks, out_toks, reasoning, content, cached
 
 
 async def models(request):
@@ -1159,7 +1160,7 @@ async def chat_completions(request):
         # generate_full can name the request; the response reuses it.
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         try:
-            text, calls, finish, ptoks, otoks, reasoning, content = await asyncio.to_thread(
+            text, calls, finish, ptoks, otoks, reasoning, content, cached = await asyncio.to_thread(
                 generate_full, generator, tokenizer, req["messages"],
                 req["max_tokens"], req["temperature"], req["top_p"], req["top_k"],
                 req["seed"], req["tools"], req["tool_choice"], req["stop"],
@@ -1184,7 +1185,8 @@ async def chat_completions(request):
             "model": req["model_id"],
             "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
             "usage": {"prompt_tokens": ptoks, "completion_tokens": otoks,
-                      "total_tokens": ptoks + otoks},
+                      "total_tokens": ptoks + otoks,
+                      "prompt_tokens_details": {"cached_tokens": cached}},
         })
 
     # ---- streaming (SSE) ----
@@ -1213,7 +1215,7 @@ async def chat_completions(request):
 
         def worker():
             try:
-                text, calls, finish, ptoks, otoks, reasoning, content = generate_full(
+                text, calls, finish, ptoks, otoks, reasoning, content, cached = generate_full(
                     generator, tokenizer, req["messages"], req["max_tokens"],
                     req["temperature"], req["top_p"], req["top_k"],
                     req["seed"], req["tools"], req["tool_choice"], req["stop"],
@@ -1224,7 +1226,7 @@ async def chat_completions(request):
                     rid = cid, streaming = True)
                 loop.call_soon_threadsafe(
                     queue.put_nowait,
-                    ("done", (calls, finish, reasoning, content, ptoks, otoks)))
+                    ("done", (calls, finish, reasoning, content, ptoks, otoks, cached)))
             except Exception as e:
                 loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
         loop.run_in_executor(None, worker)
@@ -1326,7 +1328,7 @@ async def chat_completions(request):
                     pending += payload
                     await flush_pending()
                 elif kind == "done":
-                    calls, finish, reasoning, content, ptoks, otoks = payload
+                    calls, finish, reasoning, content, ptoks, otoks, cached = payload
                     await flush_pending(final = True)
                     if forced_choice:
                         # Buffered path (no deltas were streamed): emit the
@@ -1347,7 +1349,8 @@ async def chat_completions(request):
                                 "choices": [],
                                 "usage": {"prompt_tokens": ptoks,
                                           "completion_tokens": otoks,
-                                          "total_tokens": ptoks + otoks}}
+                                          "total_tokens": ptoks + otoks,
+                                          "prompt_tokens_details": {"cached_tokens": cached}}}
                         await resp.write(f"data: {json.dumps(tail)}\n\n".encode())
                     await resp.write(b"data: [DONE]\n\n")
                     break

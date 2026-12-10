@@ -541,6 +541,11 @@ esac
 if [ "$CPU_CACHE_GB" != "0" ]; then
     cmd+=(--cpu_cache_size "$CPU_CACHE_GB")
 fi
+# Images: the server's default is auto, so only "off" has to be passed on
+# (same spellings as tools/win_start.py).
+case "$(printf '%s' "${VISION:-}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off|none) cmd+=(--vision off) ;;
+esac
 cmd+=(--progress_every "$PROGRESS_EVERY")
 
 # --- the harness ----------------------------------------------------------
