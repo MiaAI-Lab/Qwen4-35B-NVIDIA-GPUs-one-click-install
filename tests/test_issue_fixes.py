@@ -78,16 +78,18 @@ class VramPlannerTest(unittest.TestCase):
         budget, options = profiles.plan(16.0, want_vision=False)
         self.assertEqual(budget, 14.7)
         q25 = next(o for o in options if o["quant"] == "2.5")
-        self.assertEqual(q25["repo"], "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-16GB")
+        self.assertEqual(q25["repo"], "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-16GB")
         self.assertLessEqual(q25["ctx"], 98304)
 
-    def test_v2_quant_lists_for_stock_and_cyber(self):
+    def test_quant_lists_for_stock_and_cyber(self):
         stock_repos = [q.repo for q in profiles.quants_for("stock")]
         cyber_repos = [q.repo for q in profiles.quants_for("cyber")]
         self.assertEqual(stock_repos, [
-            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-24GB",
-            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-16GB",
-            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB",
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-24GB",
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-3.5bpw",
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-3.0bpw",
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-16GB",
+            "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-12GB",
         ])
         self.assertEqual(cyber_repos, [
             "Mia-AiLab/Cyber-Frost-35B-EXL3-v2-24GB",

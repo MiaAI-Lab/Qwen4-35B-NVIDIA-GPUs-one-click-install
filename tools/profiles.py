@@ -83,9 +83,11 @@ Quant = namedtuple(
     "verified_ctx verified_ctx_vision verified_budget verified_peak_gib never_exceeded",
     defaults=(False, None, None, None, None, False))
 QUANTS = [
-    Quant("4.0", 4.0, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-24GB", "", "models/Qwen4-35B-A3B-EXL3-v2-24GB", 17.65, 29.2, 0.83, 0.015, "near-lossless", False),
-    Quant("2.5", 2.5, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-16GB", "", "models/Qwen4-35B-A3B-EXL3-v2-16GB", 12.03, 23.6, 0.83, 0.042, "good (16GB)",   False),
-    Quant("2.0", 2.0, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB", "", "models/Qwen4-35B-A3B-EXL3-v2-12GB", 10.15, 21.7, 0.83, 0.072, "fair (12GB)",   False),
+    Quant("4.0", 4.0, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-24GB",   "", "models/Qwen4-35B-A3B-EXL3-v3-24GB",   17.65, 29.2, 0.83, 0.014, "near-lossless", False),
+    Quant("3.5", 3.5, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-3.5bpw", "", "models/Qwen4-35B-A3B-EXL3-v3-3.5bpw", 15.78, 27.3, 0.83, 0.018, "excellent",     False),
+    Quant("3.0", 3.0, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-3.0bpw", "", "models/Qwen4-35B-A3B-EXL3-v3-3.0bpw", 13.90, 25.4, 0.83, 0.023, "very good",     False),
+    Quant("2.5", 2.5, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-16GB",   "", "models/Qwen4-35B-A3B-EXL3-v3-16GB",   12.03, 23.6, 0.83, 0.036, "good (16GB)",   False),
+    Quant("2.0", 2.0, "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-12GB",   "", "models/Qwen4-35B-A3B-EXL3-v3-12GB",   10.15, 21.7, 0.83, 0.061, "fair (12GB)",   False),
 ]
 CYBER_QUANTS = [
     Quant("4.0", 4.0, "Mia-AiLab/Cyber-Frost-35B-EXL3-v2-24GB", "", "models/Cyber-Frost-35B-EXL3-v2-24GB", 17.65, 29.2, 0.83, 0.012, "near-lossless", False),
@@ -1122,7 +1124,7 @@ def run(force: bool = False, auto: bool = False, vram: float | None = None, list
               f"for weights + runtime, or ~{min(q.gpu_gib for q in QUANTS) + OVERHEAD_GIB + MTP_OVERHEAD_GIB + MARGIN_GIB:.1f} GB with MTP). Keeping the .env as is.")
         if 11.5 <= total < 14.0:
             print("    On a 12 GB card (headless or low desktop VRAM), 2.0 bpw can run with:")
-            print("      MODEL_DIR=models/Qwen4-35B-A3B-EXL3-v2-12GB  GPU_MEM_GB=11.2")
+            print("      MODEL_DIR=models/Qwen4-35B-A3B-EXL3-v3-12GB  GPU_MEM_GB=11.2")
             print("      DRAFT=none  CONTEXT_SIZE=4096  CACHE_QUANT=4  VISION=off")
         return 1
     rec_index = next((i + 1 for i, o in enumerate(options) if o.get("recommended")), 1)

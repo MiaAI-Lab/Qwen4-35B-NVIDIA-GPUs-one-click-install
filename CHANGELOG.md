@@ -2,6 +2,16 @@
 
 Notable changes to this kit. Newest first.
 
+## Unreleased
+
+### Changed
+- **Upgraded Stock `Qwen4-35B-A3B` quants to EXL3 v3** from
+  [`Mia-AiLab/qwen4-35b`](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
+  (`Qwen4-35B-A3B-EXL3-v3-{12GB,16GB,3.0bpw,3.5bpw,24GB}`), reducing assistant
+  KL divergence vs BF16 by 7.0–17.1% (`0.0138` at 4.0 bpw, `0.0175` at 3.5 bpw,
+  `0.0227` at 3.0 bpw, `0.0358` at 2.5 bpw, `0.0611` at 2.0 bpw) at the same
+  VRAM and disk footprint. Cyber-Frost remains on EXL3 v2.
+
 ## v1.5 (2026-12-11)
 
 ### Changed

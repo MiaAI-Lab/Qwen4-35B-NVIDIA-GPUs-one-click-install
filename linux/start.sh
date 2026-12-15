@@ -388,7 +388,7 @@ export PATH="$(pwd)/$VENV/bin:$PATH"
 # --- engine version guard ---------------------------------------------------
 # The exact version is mandatory: this quant ships a quantized vision tower
 # (vision_bits 3), which builds older than v1.4.4 decode incorrectly, and stock
-# v1.7.1 is what this kit is validated against (and required for EXL3 v2 quants).
+# v1.7.1 is what this kit is validated against (and required for EXL3 v2/v3 quants).
 if ! "$PYTHON" -c "import sys; from exllamav3.version import __version__ as v; sys.exit(0 if v == \"$ENGINE_VERSION\" else (print(\" !! unexpected exllamav3 version:\", v) or 1))" 2>/dev/null; then
     _gotver="$("$PYTHON" -c 'from exllamav3.version import __version__; print(__version__)' 2>/dev/null || echo unknown)"
     echo "ERROR: this kit requires ExLlamaV3 v$ENGINE_VERSION, but the venv has '$_gotver'." >&2
@@ -467,7 +467,7 @@ DRAFT="$(echo "$DRAFT" | tr '[:upper:]' '[:lower:]')"
 
 # --- auto-download from the Hub if missing --------------------
 # Set HF_TOKEN=<token> in .env, or `hf auth login`.
-HF_TARGET_REPO="${HF_TARGET_REPO:-Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB}"
+HF_TARGET_REPO="${HF_TARGET_REPO:-Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-12GB}"
 
 dl_model() {   # dl_model <repo_id> <dir> <label> [revision; default HF_REVISION] [required file; "" = none]
     local repo="$1" dir="$2" label="$3" revision="${4-${HF_REVISION:-}}" required="${5-tokenizer.json}"

@@ -58,17 +58,17 @@ Tool calling (Qwen4 XML format):
 
 Launch (from repo root; 16 GB NVIDIA recipe):
   .venv/bin/python tools/serve_openai.py \
-      -m models/Qwen4-35B-A3B-EXL3-v2-12GB -gs 14.7 -cs 262144 -cq 4 --port 8888
+      -m models/Qwen4-35B-A3B-EXL3-v3-12GB -gs 14.7 -cs 262144 -cq 4 --port 8888
 """
 import argparse, asyncio, atexit, json, os, re, sys, time, threading, uuid
 import token_budget          # tools/token_budget.py: cache-fit clamp on max_tokens
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from aiohttp import web
 
-MODEL_DIR = "models/Qwen4-35B-A3B-EXL3-v2-12GB"
+MODEL_DIR = "models/Qwen4-35B-A3B-EXL3-v3-12GB"
 DRAFT_DIR = "mtp"   # default drafting method: MTP head (no external draft model)
 PORT = 8888
-MODEL_ID = "qwen4-35b-a3b-exl3-v2-12gb"
+MODEL_ID = "qwen4-35b-a3b-exl3-v3-12gb"
 
 gen_lock = threading.Lock()          # serialize generation (batch-1 draft)
 vision = {"model": None, "max_pixels": 1048576, "reason": "not loaded"}
@@ -478,7 +478,7 @@ def _ensure_hf_tokenizer(tokenizer, model_dir):
 
     ExLlamaV3 v1.7.1 calls AutoTokenizer.from_pretrained(self.config.directory)
     without trust_remote_code=True, which refuses custom tokenizers such as
-    Qwen4Tokenizer (tokenization_qwen4.py + encoding_qwen4.py) shipped in EXL3 v2
+    Qwen4Tokenizer (tokenization_qwen4.py + encoding_qwen4.py) shipped in EXL3 v2/v3
     checkpoints.
     """
     if tokenizer is None or getattr(tokenizer, "hf_tokenizer", None) is not None:

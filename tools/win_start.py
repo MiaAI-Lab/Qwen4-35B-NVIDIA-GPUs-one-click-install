@@ -32,7 +32,7 @@ DEFAULT_ENGINE = f"git+https://github.com/turboderp-org/exllamav3.git@v{ENGINE_V
 # cu128 and cu132 only, so torch from cu130 would mean no prebuilt engine
 # exists and every user compiles. cu128 covers Blackwell (driver 570+).
 DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
-DEFAULT_REPO = "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB"
+DEFAULT_REPO = "Mia-AiLab/Qwen4-35B-A3B-EXL3-v3-12GB"
 RESTART_CODE = 87        # the server asks for a reload (a model switch)
 
 # ASCII-only palette (cmd.exe OEM pages turn UTF-8 dashes into garbage).
