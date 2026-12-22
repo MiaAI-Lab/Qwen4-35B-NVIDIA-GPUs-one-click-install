@@ -73,8 +73,9 @@ MODEL_ID = "qwen4-35b-a3b-exl3-v3-12gb"
 
 gen_lock = threading.Lock()          # serialize generation (batch-1 draft)
 vision = {"model": None, "max_pixels": 1048576, "reason": "not loaded"}
+_image_cache_lock = threading.Lock() # guards _IMAGE_EMB_CACHE without blocking on GPU
 _IMAGE_EMB_CACHE = OrderedDict()     # (sha256(url), max_pixels, occ) -> CPU MMEmbedding
-_IMAGE_EMB_CACHE_MAX = 24
+_IMAGE_EMB_CACHE_MAX = 64
 IMAGE_TRIPLE = "<|vision_start|><|image_pad|><|vision_end|>"   # what the chat template emits per image
 stats_lock = threading.Lock()
 # Cumulative counters for sparkDash live tok/s (GET /health).
@@ -893,20 +894,31 @@ def _get_image_embeddings_cached(vm, tokenizer, image_urls):
         seen_counts[h] = occ + 1
         keys.append((h, max_px, occ))
 
-    missing = {}
+    # Hold references to cached embeddings before any inserts/evictions so LRU
+    # eviction (in this request or a concurrent one) cannot drop an entry still
+    # needed by this turn; decode misses outside gen_lock.
+    ready, missing = {}, {}
+    with _image_cache_lock:
+        for k in keys:
+            emb = _IMAGE_EMB_CACHE.get(k)
+            if emb is not None:
+                ready[k] = emb
     for k, u in zip(keys, image_urls):
-        if k not in _IMAGE_EMB_CACHE and k not in missing:
+        if k not in ready:
             missing[k] = decode_image(u)
 
     embeddings = []
     with gen_lock:
         for k in keys:
-            emb = _IMAGE_EMB_CACHE.get(k)
-            if emb is not None:
-                _IMAGE_EMB_CACHE.move_to_end(k)
-            else:
+            emb = ready.get(k)
+            if emb is None:
+                with _image_cache_lock:
+                    emb = _IMAGE_EMB_CACHE.get(k)  # another request may have added it
+            if emb is None:
                 emb = vm.get_image_embeddings(tokenizer = tokenizer, image = missing[k])
+            with _image_cache_lock:
                 _IMAGE_EMB_CACHE[k] = emb
+                _IMAGE_EMB_CACHE.move_to_end(k)
                 while len(_IMAGE_EMB_CACHE) > _IMAGE_EMB_CACHE_MAX:
                     _IMAGE_EMB_CACHE.popitem(last = False)
             embeddings.append(emb)

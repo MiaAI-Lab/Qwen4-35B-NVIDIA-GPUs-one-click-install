@@ -178,6 +178,67 @@ class ServeOpenAiFixesTest(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         serve_openai._IMAGE_EMB_CACHE.clear()
 
+    def test_image_embedding_cache_handles_25_plus_and_over_capacity_without_keyerror(self):
+        serve_openai._IMAGE_EMB_CACHE.clear()
+        calls = []
+
+        class _FakeVM:
+            def get_image_embeddings(self, tokenizer, image):
+                idx = len(calls)
+                calls.append(image)
+                return types.SimpleNamespace(first_index=2000000 + idx * 100, text_alias=f"<$EMB_{idx}$>")
+
+        vm = _FakeVM()
+        try:
+            # 1) 25 distinct images across repeated turns fit within default capacity (64)
+            #    with zero crashes and zero re-encodes on follow-up turns.
+            urls_25 = [f"data:image/png;base64,IMG{i:03d}" for i in range(25)]
+            with mock.patch.object(serve_openai, "decode_image", side_effect=lambda u: f"IMG({u})"):
+                turn1 = serve_openai._get_image_embeddings_cached(vm, None, urls_25)
+                turn2 = serve_openai._get_image_embeddings_cached(vm, None, urls_25)
+            self.assertEqual(len(turn1), 25)
+            self.assertEqual(len(turn2), 25)
+            self.assertEqual(len(calls), 25)
+            for a, b in zip(turn1, turn2):
+                self.assertIs(a, b)
+
+            # 2) More images than cache capacity must never raise KeyError on follow-up
+            #    turns, and must only re-encode the evicted tail (N - cap) per turn.
+            serve_openai._IMAGE_EMB_CACHE.clear()
+            calls.clear()
+            urls_70 = [f"data:image/png;base64,BIG{i:03d}" for i in range(70)]
+            with mock.patch.object(serve_openai, "decode_image", side_effect=lambda u: f"IMG({u})"):
+                t1 = serve_openai._get_image_embeddings_cached(vm, None, urls_70)
+                self.assertEqual(len(t1), 70)
+                self.assertEqual(len(calls), 70)
+                t2 = serve_openai._get_image_embeddings_cached(vm, None, urls_70)
+                self.assertEqual(len(t2), 70)
+                self.assertEqual(len(calls), 70 + (70 - serve_openai._IMAGE_EMB_CACHE_MAX))
+                for a, b in zip(t1[6:], t2[6:]):
+                    self.assertIs(a, b)
+                t3 = serve_openai._get_image_embeddings_cached(vm, None, urls_70)
+                self.assertEqual(len(t3), 70)
+
+            # 3) Concurrent eviction between snapshot and gen_lock still never raises KeyError.
+            serve_openai._IMAGE_EMB_CACHE.clear()
+            calls.clear()
+            urls_3 = [f"data:image/png;base64,RACE{i}" for i in range(3)]
+
+            def _evicting_decode(u):
+                serve_openai._IMAGE_EMB_CACHE.clear()
+                return f"IMG({u})"
+
+            with mock.patch.object(serve_openai, "decode_image", side_effect=lambda u: f"IMG({u})"):
+                base = serve_openai._get_image_embeddings_cached(vm, None, urls_3[:2])
+            with mock.patch.object(serve_openai, "decode_image", side_effect=_evicting_decode):
+                raced = serve_openai._get_image_embeddings_cached(vm, None, urls_3)
+            self.assertEqual(len(raced), 3)
+            self.assertIs(raced[0], base[0])
+            self.assertIs(raced[1], base[1])
+            self.assertEqual(len(calls), 3)
+        finally:
+            serve_openai._IMAGE_EMB_CACHE.clear()
+
     def test_streaming_reasoning_preserves_whitespace_only_chunks(self):
         written = []
 
