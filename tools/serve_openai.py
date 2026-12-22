@@ -60,7 +60,8 @@ Launch (from repo root; 16 GB NVIDIA recipe):
   .venv/bin/python tools/serve_openai.py \
       -m models/Qwen4-35B-A3B-EXL3-v3-12GB -gs 14.7 -cs 262144 -cq 4 --port 8888
 """
-import argparse, asyncio, atexit, json, os, re, sys, time, threading, uuid
+import argparse, asyncio, atexit, hashlib, json, os, re, sys, time, threading, uuid
+from collections import OrderedDict
 import token_budget          # tools/token_budget.py: cache-fit clamp on max_tokens
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from aiohttp import web
@@ -72,6 +73,9 @@ MODEL_ID = "qwen4-35b-a3b-exl3-v3-12gb"
 
 gen_lock = threading.Lock()          # serialize generation (batch-1 draft)
 vision = {"model": None, "max_pixels": 1048576, "reason": "not loaded"}
+_image_cache_lock = threading.Lock() # guards _IMAGE_EMB_CACHE without blocking on GPU
+_IMAGE_EMB_CACHE = OrderedDict()     # (sha256(url), max_pixels, occ) -> CPU MMEmbedding
+_IMAGE_EMB_CACHE_MAX = 64
 IMAGE_TRIPLE = "<|vision_start|><|image_pad|><|vision_end|>"   # what the chat template emits per image
 stats_lock = threading.Lock()
 # Cumulative counters for sparkDash live tok/s (GET /health).
@@ -555,11 +559,23 @@ def load_vision(config, max_pixels):
         print(" == images: OFF - " + vision["reason"], flush = True)
         return None
     try:
+        import gc, torch
         from exllamav3 import Model
-        vm = Model.from_config(config, component = "vision")
-        vm.load(progressbar = True)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        single_gpu = torch.cuda.is_available() and torch.cuda.device_count() == 1
+        free_b = torch.cuda.mem_get_info(0)[0] if single_gpu else 0
+        if single_gpu and (os.environ.get("EXL3_VISION_PINNED") == "1" or free_b < int(1.5 * 1024 ** 3)):
+            config.infer_params.vision_pinned = True
+            vm = Model.from_config(config, component = "vision")
+            vm.load(device = "cuda:0", progressbar = True)
+            vision["reason"] = "ok (pinned)"
+        else:
+            vm = Model.from_config(config, component = "vision")
+            vm.load(progressbar = True)
+            vision["reason"] = "ok"
         vision["model"] = vm
-        vision["reason"] = "ok"
         return vm
     except Exception as e:  # OOM under the VRAM cap is the realistic failure
         vision["reason"] = f"vision tower failed to load: {type(e).__name__}: {str(e)[:200]}"
@@ -860,13 +876,62 @@ def thinking_kwargs(tokenizer, enable_thinking, reasoning_effort):
     return {"enable_thinking": enable_thinking, **template_effort(tokenizer, reasoning_effort)}
 
 
-def generate_full(generator, tokenizer, messages, max_tokens, temperature,
-                  top_p, top_k, seed, tools, tool_choice = None, stop = None,
-                  on_text = None, enable_thinking = True, should_stop = None,
-                  reasoning_effort = None, rid = None, streaming = False):
-    """Blocking generation; returns (text, tool_calls, finish, p_toks, o_toks,
-    reasoning, content). rid/streaming only label the per-request stats line
-    (see _report_request); defaulted so existing callers are unaffected."""
+def _get_image_embeddings_cached(vm, tokenizer, image_urls):
+    """Encode images once and reuse the CPU MMEmbedding across turns.
+
+    ExLlamaV3 allocates a fresh unique token-ID range (`first_index`) on every
+    `get_image_embeddings()` call. Re-encoding historical images on each turn
+    both burns vision-tower compute and invalidates the KV prefix cache at the
+    first image in the conversation. Caching by `(sha256(url), max_pixels, occ)`
+    keeps token IDs stable across turns with zero VRAM cost (embeddings live on CPU).
+    """
+    max_px = int(vision["max_pixels"])
+    seen_counts = {}
+    keys = []
+    for u in image_urls:
+        h = hashlib.sha256((u or "").encode("utf-8", errors = "replace")).hexdigest()
+        occ = seen_counts.get(h, 0)
+        seen_counts[h] = occ + 1
+        keys.append((h, max_px, occ))
+
+    # Hold references to cached embeddings before any inserts/evictions so LRU
+    # eviction (in this request or a concurrent one) cannot drop an entry still
+    # needed by this turn; decode misses outside gen_lock.
+    ready, missing = {}, {}
+    with _image_cache_lock:
+        for k in keys:
+            emb = _IMAGE_EMB_CACHE.get(k)
+            if emb is not None:
+                ready[k] = emb
+    for k, u in zip(keys, image_urls):
+        if k not in ready:
+            missing[k] = decode_image(u)
+
+    embeddings = []
+    with gen_lock:
+        for k in keys:
+            emb = ready.get(k)
+            if emb is None:
+                with _image_cache_lock:
+                    emb = _IMAGE_EMB_CACHE.get(k)  # another request may have added it
+            if emb is None:
+                emb = vm.get_image_embeddings(tokenizer = tokenizer, image = missing[k])
+            with _image_cache_lock:
+                _IMAGE_EMB_CACHE[k] = emb
+                _IMAGE_EMB_CACHE.move_to_end(k)
+                while len(_IMAGE_EMB_CACHE) > _IMAGE_EMB_CACHE_MAX:
+                    _IMAGE_EMB_CACHE.popitem(last = False)
+            embeddings.append(emb)
+    return embeddings
+
+
+def prepare_prompt(tokenizer, messages, max_tokens, tools, tool_choice = None,
+                   enable_thinking = True, reasoning_effort = None):
+    """Render messages, embed images, tokenize, and clamp max_tokens to the KV cache.
+
+    Run before committing HTTP 200 SSE headers so context-window overflows and
+    invalid inputs return a clean HTTP 400 JSON error (which OpenAI clients and
+    DeepSeek Harness recognize for automatic overflow compaction)."""
     schemas = build_tool_schemas(tools)
     tools, directive = tool_choice_directive(tool_choice, tools)
     if directive:
@@ -889,11 +954,7 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         if vm is None:
             raise ValueError(f"this server is running text-only ({vision['reason']}); "
                              "remove the image or restart with VISION=auto")
-        images = [decode_image(u) for u in image_urls]
-        # GPU work: keep it out of the way of a running generation.
-        with gen_lock:
-            embeddings = [vm.get_image_embeddings(tokenizer = tokenizer, image = img)
-                          for img in images]
+        embeddings = _get_image_embeddings_cached(vm, tokenizer, image_urls)
         rendered = tokenizer.hf_render_chat_template(
             messages, add_generation_prompt = True,
             tools = tools, **thinking_kwargs(tokenizer, enable_thinking, reasoning_effort))
@@ -915,9 +976,25 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
     # (tools/token_budget.py).
     max_tokens = token_budget.clamp_max_tokens(
         prompt_toks, max_tokens, stats.get("context_length"))
+    forced_choice = tool_choice not in (None, "auto", "none")
+    return input_ids, embeddings, schemas, max_tokens, prompt_toks, forced_choice
+
+
+def generate_full(generator, tokenizer, messages, max_tokens, temperature,
+                  top_p, top_k, seed, tools, tool_choice = None, stop = None,
+                  on_text = None, enable_thinking = True, should_stop = None,
+                  reasoning_effort = None, rid = None, streaming = False,
+                  prepared = None):
+    """Blocking generation; returns (text, tool_calls, finish, p_toks, o_toks,
+    reasoning, content, cached). rid/streaming only label the per-request stats line
+    (see _report_request); defaulted so existing callers are unaffected."""
+    if prepared is None:
+        prepared = prepare_prompt(
+            tokenizer, messages, max_tokens, tools, tool_choice = tool_choice,
+            enable_thinking = enable_thinking, reasoning_effort = reasoning_effort)
+    input_ids, embeddings, schemas, max_tokens, prompt_toks, forced_choice = prepared
     from exllamav3.generator.sampler.presets import ComboSampler
     from exllamav3 import Job
-    forced_choice = tool_choice not in (None, "auto", "none")
     reason = "max_new_tokens"
     text = ""
     attempt = {}   # metrics of the run that produced the reply: {"eos": {...}, "wall": s}
@@ -943,6 +1020,7 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         job = Job(**job_kwargs)
         prefill_seen = 0
         eos = {}      # engine per-stage timings, filled from the final EOS result
+        saw_eos = False
         live = _LiveProgress(_req_tag(rid, streaming), prompt_toks)
         t0 = time.time()   # before the lock: wall must include waiting for it
         with gen_lock:
@@ -958,6 +1036,15 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                     reason = "cancelled"
                     break
                 for r in generator.iterate():
+                    if r.get("stage") == "error":
+                        # ExLlamaV3 v1.7.1 contains per-job failures (e.g. CUDA OOM
+                        # during prefill) inside reap_failed_job() and returns a
+                        # stage="error", eos=True dict. Surface the real exception
+                        # instead of silently returning 0 tokens + finish_reason="length".
+                        err = r.get("error")
+                        if isinstance(err, BaseException):
+                            raise err
+                        raise RuntimeError(str(err or "ExLlamaV3 generator job failed"))
                     if r.get("stage") == "prefill":
                         curr = int(r.get("curr_progress") or 0)
                         live.prefill(curr)
@@ -974,6 +1061,7 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                         if on_text is not None:
                             on_text(chunk)
                     if r.get("eos"):
+                        saw_eos = True
                         reason = r.get("eos_reason", reason)
                         # The EOS dict is the only place the engine reports
                         # per-stage timings, and it is only sent on a natural
@@ -988,6 +1076,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                             "accepted_draft_tokens": int(r.get("accepted_draft_tokens") or 0),
                             "rejected_draft_tokens": int(r.get("rejected_draft_tokens") or 0),
                         }
+            if reason != "cancelled" and not saw_eos:
+                raise RuntimeError("generator exited without EOS event")
             if reason != "cancelled" and prefill_seen < prompt_toks:
                 _bump_stats(prompt=prompt_toks - prefill_seen)
         attempt = {"eos": eos, "wall": time.time() - t0}
@@ -1005,10 +1095,18 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
             job = run_once()
             retried = True
     except Exception as e:
-        # a request that dies in the engine (e.g. admission refused) would
-        # otherwise leave no line at all in the log
+        # a request that dies in the engine (e.g. admission refused or CUDA OOM)
+        # would otherwise leave no line at all in the log
         print(f" == stats {_req_tag(rid, streaming)} failed after "
               f"{time.time() - req_t0:.2f} s: {type(e).__name__}: {e}", flush = True)
+        if type(e).__name__ == "OutOfMemoryError" or "out of memory" in str(e).lower():
+            try:
+                import gc, torch
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
         raise
     if retried:
         # the caller waited for both attempts, not just the one it got
@@ -1054,7 +1152,7 @@ async def models(request):
         "id": MODEL_ID,
         "object": "model",
         "owned_by": "exl3",
-        **({"max_model_len": ctx} if ctx else {}),
+        **({"max_model_len": ctx, "context_length": ctx, "context_window": ctx} if ctx else {}),
     }
     tokenizer = request.app.get("tokenizer")
     if tokenizer is not None:
@@ -1155,6 +1253,23 @@ async def chat_completions(request):
         return web.json_response({"error": {"message": err}}, status = 400)
 
     import asyncio
+    try:
+        prepared = await asyncio.to_thread(
+            prepare_prompt, tokenizer, req["messages"], req["max_tokens"],
+            req["tools"], req["tool_choice"], req["enable_thinking"],
+            req["reasoning_effort"])
+    except AssertionError as e:
+        return web.json_response(
+            {"error": {"message": f"context/cache: {e}", "type": "invalid_request_error"}},
+            status = 400)
+    except ValueError as e:
+        msg = str(e)
+        code = "context_length_exceeded" if "maximum context length" in msg.lower() else None
+        err_obj = {"message": msg, "type": "invalid_request_error"}
+        if code:
+            err_obj["code"] = code
+        return web.json_response({"error": err_obj}, status = 400)
+
     if not req["stream"]:
         # Minted before generation so the per-request stats line inside
         # generate_full can name the request; the response reuses it.
@@ -1165,15 +1280,22 @@ async def chat_completions(request):
                 req["max_tokens"], req["temperature"], req["top_p"], req["top_k"],
                 req["seed"], req["tools"], req["tool_choice"], req["stop"],
                 None, req["enable_thinking"], None,
-                req["reasoning_effort"], rid = cid)
+                req["reasoning_effort"], rid = cid, prepared = prepared)
         except AssertionError as e:
             return web.json_response(
                 {"error": {"message": f"context/cache: {e}", "type": "invalid_request_error"}},
                 status = 400)
         except ValueError as e:
+            msg = str(e)
+            code = "context_length_exceeded" if "maximum context length" in msg.lower() else None
+            err_obj = {"message": msg, "type": "invalid_request_error"}
+            if code:
+                err_obj["code"] = code
+            return web.json_response({"error": err_obj}, status = 400)
+        except Exception as e:
             return web.json_response(
-                {"error": {"message": str(e), "type": "invalid_request_error"}},
-                status = 400)
+                {"error": {"message": f"{type(e).__name__}: {e}", "type": "server_error"}},
+                status = 500)
         msg = {"role": "assistant", "content": content or None}
         if reasoning:
             msg["reasoning_content"] = reasoning
@@ -1223,12 +1345,12 @@ async def chat_completions(request):
                     enable_thinking = req["enable_thinking"],
                     reasoning_effort = req["reasoning_effort"],
                     should_stop = gone.is_set,
-                    rid = cid, streaming = True)
+                    rid = cid, streaming = True, prepared = prepared)
                 loop.call_soon_threadsafe(
                     queue.put_nowait,
                     ("done", (calls, finish, reasoning, content, ptoks, otoks, cached)))
             except Exception as e:
-                loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", f"{type(e).__name__}: {e}"))
         loop.run_in_executor(None, worker)
 
         async def send(delta, finish = None):
@@ -1250,6 +1372,8 @@ async def chat_completions(request):
         # the answer - starting in_think True there would swallow the reply into
         # a reasoning block nobody asked for.
         in_think = [bool(req["enable_thinking"])]
+        rsn_started = [False]
+        content_started = [False]
         THINK_CLOSE = "</think>"
 
         async def send_call(c):
@@ -1266,19 +1390,28 @@ async def chat_completions(request):
                     close = pending.find(THINK_CLOSE)
                     if close >= 0:
                         head, pending = pending[:close], pending[close + len(THINK_CLOSE):]
-                        if head.strip():
-                            await send({"reasoning_content": head.lstrip("\n")})
+                        if not rsn_started[0]:
+                            head = head.lstrip("\n")
+                        if head:
+                            rsn_started[0] = True
+                            await send({"reasoning_content": head})
                         in_think[0] = False
                         continue
                     cut = len(pending) if final else max(0, len(pending) - HOLD_BACK)
                     piece = pending[:cut]
-                    if piece.strip():
+                    if not rsn_started[0]:
+                        piece = piece.lstrip("\n")
+                    if piece:
+                        rsn_started[0] = True
                         await send({"reasoning_content": piece})
                     pending = pending[cut:]
                     return
                 if TOOL_CALL_OPEN in pending:
                     head, rest = pending.split(TOOL_CALL_OPEN, 1)
-                    if head.strip() or (final and head):
+                    if not content_started[0]:
+                        head = head.lstrip("\n")
+                    if head and (head.strip() or final or content_started[0]):
+                        content_started[0] = True
                         await send({"content": head})
                     if TOOL_CALL_CLOSE in rest:
                         block, pending = rest.split(TOOL_CALL_CLOSE, 1)
@@ -1299,7 +1432,12 @@ async def chat_completions(request):
                         pending = TOOL_CALL_OPEN + rest
                     return
                 cut = len(pending) if final else max(0, len(pending) - HOLD_BACK)
-                await send({"content": pending[:cut]})
+                piece = pending[:cut]
+                if not content_started[0]:
+                    piece = piece.lstrip("\n")
+                if piece:
+                    content_started[0] = True
+                    await send({"content": piece})
                 pending = pending[cut:]
                 return
 
@@ -1322,7 +1460,7 @@ async def chat_completions(request):
                 kind, payload = await queue.get()
                 if kind == "error":
                     await resp.write(
-                        f'data: {json.dumps({"error": {"message": payload}})}\n\n'.encode())
+                        f'event: error\ndata: {json.dumps({"error": {"message": payload, "type": "server_error"}})}\n\n'.encode())
                     break
                 if kind == "delta":
                     pending += payload

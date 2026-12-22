@@ -32,6 +32,8 @@ def clamp_max_tokens(prompt_tokens: int, max_tokens: int, cache_tokens: int | No
     room = usable - int(prompt_tokens) - 1      # -1: the engine counts one more
     if room < 1:
         raise ValueError(
-            f"the prompt is {prompt_tokens} tokens but the KV cache holds {usable}; "
-            "shorten the conversation (or raise CONTEXT_SIZE if the card has room)")
+            f"This model's maximum context length is {usable} tokens. "
+            f"However, your messages resulted in {prompt_tokens} tokens "
+            "(prompt exceeds the model's maximum context length; shorten the "
+            "conversation or raise CONTEXT_SIZE if the card has room)")
     return min(max_tokens, room)
