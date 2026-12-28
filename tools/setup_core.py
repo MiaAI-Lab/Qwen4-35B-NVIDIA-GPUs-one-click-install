@@ -164,6 +164,11 @@ def _system_python() -> list[str] | None:
     candidates: list[list[str]] = []
     py = shutil.which("py")
     if py and sys.platform == "win32":
+        # `py -3` is the newest Python installed, which can be newer than any
+        # the engine has a wheel for (3.15 today) and then has to compile. Ask
+        # for the minors that do have one first.
+        import wheels
+        candidates += [[py, f"-{v}"] for v in wheels.supported_pythons(ENGINE_VERSION)]
         candidates.append([py, "-3"])
     for name in ("python3", "python"):
         w = shutil.which(name)
