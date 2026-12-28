@@ -237,6 +237,15 @@ def preferred_torch(tags: dict, cuda: str, engine: str = ENGINE_VERSION) -> str:
     return max(usable, key=_ver_key) if usable else ""
 
 
+def supported_pythons(engine: str = ENGINE_VERSION) -> list[str]:
+    """Python minors with a prebuilt engine, newest first: ['3.14', '3.13', ...].
+    3.10 is left out: the kit itself needs 3.11."""
+    cps = {cp for builds in ENGINE_TABLES[engine].values()
+           for tags in builds.values() for cp in tags}
+    minors = sorted((int(cp[3:]) for cp in cps if int(cp[3:]) >= 11), reverse=True)
+    return [f"3.{m}" for m in minors]
+
+
 def torch_requirement(tags: dict, cuda: str, engine: str = ENGINE_VERSION) -> str:
     """'torch==2.11.0' when capping buys a prebuilt engine, else plain 'torch'."""
     want = preferred_torch(tags, cuda, engine)

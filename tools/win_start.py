@@ -345,14 +345,8 @@ def resolve_engine_src(cfg: dict[str, str]) -> str:
 def bootstrap(cfg: dict[str, str]) -> None:
     print(yellow("  First-run setup") + dim("  (once; later launches skip this)"))
     print()
-    py = shutil.which("py")
-    sys_py = [py, "-3"] if py else None
-    if sys_py is None:
-        for name in ("python", "python3"):
-            w = shutil.which(name)
-            if w:
-                sys_py = [w]
-                break
+    import setup_core                        # noqa: WPS433 (one rule for both setups)
+    sys_py = setup_core._system_python()
     if not sys_py:
         die(
             "Python 3 was not found. Install 64-bit Python 3.11+ from python.org\n"
